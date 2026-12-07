@@ -53,6 +53,8 @@ setup() {
     [[ "$output" == *"Paste this prompt into your AI agent"* ]]
     [[ "$output" == *"SPEC FILE: "*"/planning/spec.md"* ]]
     [[ "$output" == *"REVIEW MODE: skip"* ]]
+    [[ "$output" == *"Gemini: not configured"* ]]
+    [[ "$output" == *"OpenAI: not configured"* ]]
 }
 
 @test "codex --auto runs codex exec with the prompt" {

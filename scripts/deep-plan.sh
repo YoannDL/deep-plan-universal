@@ -145,8 +145,8 @@ fi
 
 jq -r '.warnings[]' <<<"$VALIDATION" | sed 's/^/   ⚠ /'
 echo "✅ Environment validated"
-echo "   Gemini: $(jq -r '.gemini_auth' <<<"$VALIDATION")"
-echo "   OpenAI: $(jq -r '.openai_auth' <<<"$VALIDATION")"
+echo "   Gemini: $(jq -r '.gemini_auth // "not configured"' <<<"$VALIDATION")"
+echo "   OpenAI: $(jq -r 'if .openai_auth then "api_key" else "not configured" end' <<<"$VALIDATION")"
 echo ""
 
 # Step 2: create or resume the planning session.
