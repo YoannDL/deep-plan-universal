@@ -8,13 +8,13 @@ Get independent feedback on the implementation plan from another LLM before inve
 
 ### Gemini (Google)
 - **Strengths**: Architecture, scalability, edge cases
-- **Model**: gemini-1.5-pro (or configured model)
-- **Auth**: GEMINI_API_KEY or Vertex AI ADC
+- **Model**: `gemini-4-carbon` by default; set `DEEP_PLAN_GEMINI_MODEL` to change it
+- **Auth**: `GEMINI_API_KEY` (sent in the `x-goog-api-key` header)
 
 ### OpenAI (ChatGPT)
 - **Strengths**: Code structure, patterns, testing
-- **Model**: gpt-4o (or configured model)
-- **Auth**: OPENAI_API_KEY
+- **Model**: `gpt-6.2-sol` by default; set `DEEP_PLAN_OPENAI_MODEL` to change it
+- **Auth**: `OPENAI_API_KEY` (sent as `Authorization: Bearer`)
 
 ### Subagent/Local Review
 - **When**: No external API keys available

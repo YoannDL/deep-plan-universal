@@ -1,54 +1,62 @@
 #!/usr/bin/env bash
-# External LLM review wrapper
+# Ask an external LLM (Gemini or OpenAI) to review an implementation plan.
+#
 # Usage: review.sh --plan <plan.md> --provider <gemini|openai> [--output <out.md>]
+# Env:   GEMINI_API_KEY / OPENAI_API_KEY (required for the chosen provider)
+#        DEEP_PLAN_GEMINI_MODEL   (default: gemini-4-carbon)
+#        DEEP_PLAN_OPENAI_MODEL   (default: gpt-6.2-sol)
+#        DEEP_PLAN_MAX_OUTPUT_TOKENS (default: 16384)
+#        DEEP_PLAN_HTTP_TIMEOUT   seconds for the whole request (default: 300)
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"
+# shellcheck source=../lib/http.sh
+. "$PLUGIN_ROOT/scripts/lib/http.sh"
 
-# Parse arguments
+die() {
+    echo "Error: $*" >&2
+    exit 1
+}
+
+usage="Usage: review.sh --plan <plan.md> --provider <gemini|openai> [--output <out.md>]"
 PLAN_FILE=""
 PROVIDER=""
 OUTPUT_FILE=""
 
-while [[ $# -gt 0 ]]; do
-    case $1 in
-        --plan)
-            PLAN_FILE="$2"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --plan | --provider | --output)
+            [ "$#" -ge 2 ] || die "$1 needs a value"
+            case "$1" in
+                --plan) PLAN_FILE="$2" ;;
+                --provider) PROVIDER="$2" ;;
+                --output) OUTPUT_FILE="$2" ;;
+            esac
             shift 2
             ;;
-        --provider)
-            PROVIDER="$2"
-            shift 2
-            ;;
-        --output)
-            OUTPUT_FILE="$2"
-            shift 2
+        --help | -h)
+            echo "$usage"
+            exit 0
             ;;
         *)
-            echo "Unknown option: $1"
-            exit 1
+            die "Unknown option: $1"
             ;;
     esac
 done
 
 if [ -z "$PLAN_FILE" ] || [ -z "$PROVIDER" ]; then
-    echo "Usage: review.sh --plan <plan.md> --provider <gemini|openai> [--output <out.md>]"
-    exit 1
+    die "$usage"
 fi
+[ -f "$PLAN_FILE" ] || die "Plan file not found: $PLAN_FILE"
+command -v jq >/dev/null 2>&1 || die "jq not installed"
+command -v curl >/dev/null 2>&1 || die "curl not installed"
 
-if [ ! -f "$PLAN_FILE" ]; then
-    echo "Error: Plan file not found: $PLAN_FILE"
-    exit 1
-fi
+MAX_TOKENS="${DEEP_PLAN_MAX_OUTPUT_TOKENS:-16384}"
+[[ "$MAX_TOKENS" =~ ^[0-9]+$ ]] || die "DEEP_PLAN_MAX_OUTPUT_TOKENS must be a number"
 
-# Read plan content
-PLAN_CONTENT=$(cat "$PLAN_FILE")
-
-# Build review prompt
-REVIEW_PROMPT=$(cat << 'EOF'
-You are a senior software architect reviewing an implementation plan.
+REVIEW_PROMPT="You are a senior software architect reviewing an implementation plan.
 
 Review the following plan and provide feedback on:
 1. Architecture soundness and scalability
@@ -75,68 +83,67 @@ Specific improvements with rationale
 Anything that needs clarification
 
 Here is the plan to review:
-EOF
-)
+"
 
-REVIEW_PROMPT="$REVIEW_PROMPT
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+request="$tmp_dir/request.json"
+response="$tmp_dir/response.json"
 
-$PLAN_CONTENT"
-
-# Call appropriate API
 case "$PROVIDER" in
     gemini)
-        if [ -z "${GEMINI_API_KEY:-}" ]; then
-            echo "Error: GEMINI_API_KEY not set"
-            exit 1
-        fi
-        
-        RESPONSE=$(curl -s "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-pro:generateContent?key=$GEMINI_API_KEY" \
-            -H 'Content-Type: application/json' \
-            -X POST \
-            -d "{
-                \"contents\": [{
-                    \"parts\": [{\"text\": $(echo "$REVIEW_PROMPT" | jq -R -s .)}]
-                }],
-                \"generationConfig\": {
-                    \"temperature\": 0.3,
-                    \"maxOutputTokens\": 8192
-                }
-            }" 2>/dev/null)
-        
-        # Extract text from response
-        REVIEW_TEXT=$(echo "$RESPONSE" | jq -r '.candidates[0].content.parts[0].text // "Error: No response generated"')
+        key="${GEMINI_API_KEY:-}"
+        model="${DEEP_PLAN_GEMINI_MODEL:-gemini-4-carbon}"
+        [ -n "$key" ] || die "GEMINI_API_KEY not set"
+        jq -n --arg prompt "$REVIEW_PROMPT" --rawfile plan "$PLAN_FILE" --argjson max "$MAX_TOKENS" \
+            '{contents: [{parts: [{text: ($prompt + "\n" + $plan)}]}],
+              generationConfig: {maxOutputTokens: $max}}' >"$request"
+        url="https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+        header="x-goog-api-key"
+        prefix=""
+        extract='[.candidates[0].content.parts[]?.text // empty] | join("")'
         ;;
-        
     openai)
-        if [ -z "${OPENAI_API_KEY:-}" ]; then
-            echo "Error: OPENAI_API_KEY not set"
-            exit 1
-        fi
-        
-        RESPONSE=$(curl -s https://api.openai.com/v1/chat/completions \
-            -H "Content-Type: application/json" \
-            -H "Authorization: Bearer $OPENAI_API_KEY" \
-            -d "{
-                \"model\": \"gpt-4o\",
-                \"messages\": [{\"role\": \"user\", \"content\": $(echo "$REVIEW_PROMPT" | jq -R -s .)}],
-                \"temperature\": 0.3,
-                \"max_tokens\": 8192
-            }" 2>/dev/null)
-        
-        # Extract text from response
-        REVIEW_TEXT=$(echo "$RESPONSE" | jq -r '.choices[0].message.content // "Error: No response generated"')
+        key="${OPENAI_API_KEY:-}"
+        model="${DEEP_PLAN_OPENAI_MODEL:-gpt-6.2-sol}"
+        [ -n "$key" ] || die "OPENAI_API_KEY not set"
+        jq -n --arg prompt "$REVIEW_PROMPT" --rawfile plan "$PLAN_FILE" \
+            --arg model "$model" --argjson max "$MAX_TOKENS" \
+            '{model: $model, messages: [{role: "user", content: ($prompt + "\n" + $plan)}],
+              max_completion_tokens: $max}' >"$request"
+        url="https://api.openai.com/v1/chat/completions"
+        header="Authorization"
+        prefix="Bearer"
+        extract='.choices[0].message.content // empty'
         ;;
-        
     *)
-        echo "Error: Unknown provider: $PROVIDER"
-        exit 1
+        die "Unknown provider: $PROVIDER (expected gemini or openai)"
         ;;
 esac
 
-# Write output
+[[ "$model" =~ ^[A-Za-z0-9._-]+$ ]] || die "Invalid model name: $model"
+valid_secret "$key" || die "API key contains unexpected characters (check for quotes, spaces or a trailing newline)"
+
+status="$(http_request "$url" "$header" "$prefix" "$key" "$response" "$request")"
+
+if [ "$status" = "000" ] || [ -z "$status" ]; then
+    die "could not reach the $PROVIDER API (network error or timeout)"
+fi
+if [[ "$status" != 2* ]]; then
+    message="$(api_error_message "$response")"
+    die "$PROVIDER API returned HTTP $status${message:+: $message}"
+fi
+
+REVIEW_TEXT="$(jq -r "$extract" "$response" 2>/dev/null || true)"
+if [ -z "$REVIEW_TEXT" ]; then
+    reason="$(jq -r '.promptFeedback.blockReason // .candidates[0].finishReason // .choices[0].finish_reason // empty' "$response" 2>/dev/null || true)"
+    die "$PROVIDER returned no review text${reason:+ (reason: $reason)}"
+fi
+
 if [ -n "$OUTPUT_FILE" ]; then
-    echo "$REVIEW_TEXT" > "$OUTPUT_FILE"
+    mkdir -p "$(dirname "$OUTPUT_FILE")"
+    printf '%s\n' "$REVIEW_TEXT" >"$OUTPUT_FILE"
     echo "Review written to: $OUTPUT_FILE"
 else
-    echo "$REVIEW_TEXT"
+    printf '%s\n' "$REVIEW_TEXT"
 fi
