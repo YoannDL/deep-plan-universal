@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Fake curl for tests: records its arguments, the config it reads on stdin and
+# the request body, then returns a canned response. Never touches the network.
+log="${STUB_LOG_DIR:?STUB_LOG_DIR not set}"
+printf '%s\n' "$@" >"$log/curl.args"
+out=""
+url=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --output | -o) out="$2"; shift 2 ;;
+        --data-binary) cp "${2#@}" "$log/curl.body"; shift 2 ;;
+        --config | -K) [ "$2" = "-" ] && cat >"$log/curl.config"; shift 2 ;;
+        --connect-timeout | --max-time | --write-out | --header | -H) shift 2 ;;
+        -*) shift ;;
+        *) url="$1"; shift ;;
+    esac
+done
+printf '%s\n' "$url" >"$log/curl.url"
+if [ "${STUB_CURL_FAIL:-}" = "1" ]; then
+    printf '000'
+    exit 7
+fi
+[ -n "$out" ] && cat "${STUB_CURL_RESPONSE:-/dev/null}" >"$out"
+printf '%s' "${STUB_CURL_STATUS:-200}"
