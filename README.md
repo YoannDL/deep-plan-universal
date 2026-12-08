@@ -1,260 +1,235 @@
 # Deep-Plan Universal
 
-Implementation planning workflow for AI coding agents. Works with **Claude Code**, **OpenAI Codex**, and **Kimi Code**.
+[![CI](https://github.com/YoannDL/deep-plan-universal/actions/workflows/ci.yml/badge.svg)](https://github.com/YoannDL/deep-plan-universal/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## Overview
+A planning workflow for AI coding agents (Claude Code, OpenAI Codex CLI, Kimi Code)
+written as plain shell scripts, so it runs in any of them.
 
-Transforms vague feature requests into detailed, production-ready implementation plans through:
-- **Research** - Codebase and web research
-- **Interview** - Structured Q&A to surface requirements
-- **External Review** - Independent feedback from other LLMs
-- **TDD Plan** - Test-first design
-- **Section Splitting** - Parallelizable implementation units
+## What problem this solves
 
-## Quick Start
+Ask a coding agent to "add password reset" and it starts writing code right away.
+It guesses at requirements and misses edge cases, and you end up with one big change
+that is hard to review. Deep-Plan puts a structured planning pass in front of the code:
 
-### Prerequisites
+1. **Interview**: the agent asks you 5-10 targeted questions instead of guessing.
+2. **Spec and plan**: it writes a prose implementation plan with no code yet, so it is cheap to change.
+3. **External review** (optional): a second model (Gemini or OpenAI) critiques the plan.
+4. **TDD plan**: tests are listed before implementation.
+5. **Sections**: the plan is split into small, self-contained units that you (or
+   parallel agents) can implement and review one at a time.
 
-- bash
-- jq (`apt install jq` or `brew install jq`)
-- curl (usually pre-installed)
-- One of: Claude Code, Codex CLI, or Kimi Code
+Everything is written as Markdown files next to your spec, so the plan can be
+reviewed in a pull request like any other change.
 
-### Installation
+This project is a shell-script port of Pierce Lamb's
+[deep-plan](https://github.com/piercelamb/deep-plan) Claude Code plugin, adapted so
+the same workflow works with other agents. See [Credits](#credits).
+
+## Requirements
+
+- bash 3.2+ (the default bash on macOS works), `jq`, `curl`
+- One of: [Claude Code](https://docs.claude.com/en/docs/claude-code),
+  [Codex CLI](https://github.com/openai/codex), [Kimi Code](https://github.com/MoonshotAI/kimi-code),
+  or any agent you can paste a prompt into
+- Optional, for external review: `GEMINI_API_KEY` and/or `OPENAI_API_KEY`
+
+## Quick start
 
 ```bash
-# Clone
-git clone https://github.com/yourusername/deep-plan-universal.git
-cd deep-plan-universal
+git clone https://github.com/YoannDL/deep-plan-universal.git ~/deep-plan-universal
 
-# Make scripts executable
-chmod +x scripts/*.sh scripts/**/*.sh
-
-# Optional: Add to PATH for easy access
-export PATH="$PATH:$(pwd)/scripts"
-```
-
-### Usage
-
-**1. Create a spec file:**
-```bash
-mkdir -p planning
-cat > planning/my-feature.md << 'EOF'
-# My Feature
-Build a user authentication system with:
-- Email/password login
-- OAuth with Google/GitHub
-- JWT token management
-- Password reset flow
-EOF
-```
-
-**2. Run deep-plan:**
-
-**With Claude Code:**
-```bash
-# Install as plugin (if supported)
-# Or use the universal entry point
-./scripts/deep-plan.sh planning/my-feature.md
-```
-
-**With Codex CLI:**
-```bash
-# Place AGENTS.md in your project
-cp AGENTS.md your-project/
 cd your-project
+mkdir -p planning
+cp ~/deep-plan-universal/examples/password-reset/spec.md planning/password-reset.md   # or write your own
 
-# Run via Codex
-codex exec "Run deep-plan workflow on @planning/my-feature.md"
+~/deep-plan-universal/scripts/deep-plan.sh planning/password-reset.md
 ```
 
-**With Kimi Code:**
-```bash
-# Create alias
-echo 'alias deep-plan="/path/to/deep-plan-universal/scripts/deep-plan.sh"' >> ~/.bashrc
-source ~/.bashrc
+The script checks your environment, creates (or resumes) a planning session in
+`planning/`, detects your agent and hands it the workflow prompt. Add `--auto` to
+launch the agent's headless mode directly (`claude -p`, `codex exec`, `kimi -p`).
 
-# Run
-deep-plan planning/my-feature.md
+## Example run
+
+Real output from a clean Alpine container (bash 5, no agent installed, no API keys),
+using the sample spec in [`examples/password-reset/`](examples/password-reset/).
+With no agent detected, the script prints the prompt to paste:
+
+```text
+$ /opt/deep-plan-universal/scripts/deep-plan.sh planning/password-reset.md --review-mode skip
+═══════════════════════════════════════════════════════════════
+  Deep-Plan Universal
+  Detected Agent: unknown
+═══════════════════════════════════════════════════════════════
+
+🔍 Validating environment...
+✅ Environment validated
+   Gemini: not configured
+   OpenAI: not configured
+
+📋 Setting up planning session...
+   Mode: new
+   Planning directory: /home/demo/my-app/planning
+
+🚀 Preparing workflow...
+═══════════════════════════════════════════════════════════════
+  No supported agent detected. Paste this prompt into your AI agent:
+═══════════════════════════════════════════════════════════════
+
+You are executing the deep-plan implementation planning workflow.
+
+DETECTED AGENT: unknown
+MODE: new
+PLANNING DIRECTORY: /home/demo/my-app/planning
+SPEC FILE: /home/demo/my-app/planning/password-reset.md
+RESEARCH: ask
+REVIEW MODE: skip
+
+WORKFLOW PHASES:
+
+Phase 1: Research (if enabled)
+[... phases 2-6 trimmed ...]
+Phase 7: Section Splitting
+- Read /opt/deep-plan-universal/references/section-index.md FIRST
+- Create sections/index.md with SECTION_MANIFEST
+- Generate section files
+
+Start by reading the spec file and asking about research preferences.
+
+✅ Deep-plan initiated successfully
 ```
 
-**3. Follow the workflow:**
-- Answer interview questions
-- Review external feedback (if configured)
-- Approve the final plan
+Once the agent has written `sections/index.md` (here, the sample one), one prompt
+file is generated per section:
 
-**4. Get implementation sections:**
-After completion, your `planning/` directory will contain:
+```text
+$ /opt/deep-plan-universal/scripts/checks/generate-sections.sh --planning-dir planning
+{
+  "success": true,
+  "section_count": 4,
+  "sections": [
+    "section-01-data-model.md",
+    "section-02-request-endpoint.md",
+    "section-03-reset-endpoint.md",
+    "section-04-rate-limiting.md"
+  ],
+  "prompts_dir": "/home/demo/my-app/planning/sections/.prompts",
+  "parallel": false,
+  "swarm_size": 3
+}
+$ find planning -type f | sort
+planning/deep_plan_config.json
+planning/password-reset.md
+planning/sections/.prompts/section-01-data-model.md.prompt
+planning/sections/.prompts/section-02-request-endpoint.md.prompt
+planning/sections/.prompts/section-03-reset-endpoint.md.prompt
+planning/sections/.prompts/section-04-rate-limiting.md.prompt
+planning/sections/index.md
 ```
+
+## What you get
+
+After a full run, the planning directory contains:
+
+```text
 planning/
-├── my-feature.md          # Your original spec
-├── claude-research.md     # Research findings
-├── claude-interview.md    # Q&A transcript
-├── claude-spec.md         # Synthesized specification
-├── claude-plan.md         # ★ Implementation plan
-├── claude-plan-tdd.md     # Test stubs
+├── password-reset.md            # your spec
+├── deep_plan_config.json        # session state (used to resume)
+├── claude-research.md           # research findings (if enabled)
+├── claude-interview.md          # interview Q&A
+├── claude-spec.md               # synthesized spec
+├── claude-plan.md               # the implementation plan
+├── claude-integration-notes.md  # how review feedback was handled
+├── claude-plan-tdd.md           # test plan
 └── sections/
-    ├── index.md           # Section manifest
-    ├── section-01-*.md    # Implementation sections
-    └── section-02-*.md
+    ├── index.md                 # SECTION_MANIFEST + dependency table
+    ├── section-01-data-model.md
+    ├── section-02-request-endpoint.md
+    └── ...
 ```
 
-## Configuration
-
-### Environment Variables
-
-```bash
-# For external LLM review (optional)
-export GEMINI_API_KEY="your-gemini-key"
-export OPENAI_API_KEY="your-openai-key"
-
-# For debugging
-export DEEP_PLAN_DEBUG=1
-export DEEP_PLAN_TEST_KEYS=1  # Validate API keys on startup
-```
-
-### Agent-Specific Setup
-
-**Claude Code:**
-- Works with original plugin if installed
-- Otherwise use universal scripts
-
-**Codex CLI:**
-- Copy `AGENTS.md` to project root
-- Codex automatically reads it for context
-
-**Kimi Code:**
-- Works out of the box with shell scripts
-- Supports agent swarms for parallel section writing
-
-## Workflow Details
-
-### Phase 1: Research (Optional)
-Explore existing code and/or search web for best practices.
-
-### Phase 2: Interview
-5-10 questions about requirements, edge cases, constraints.
-
-### Phase 3: Spec Synthesis
-Combine spec + research + interview into comprehensive document.
-
-### Phase 4: Plan Generation
-Create detailed implementation plan (prose, not code).
-
-### Phase 5: External Review (Optional)
-Get feedback from Gemini/OpenAI on the plan.
-
-### Phase 6: TDD Plan
-Define test structure mirroring the plan.
-
-### Phase 7: Section Splitting
-Divide plan into parallelizable implementation units.
-
-## Command Reference
-
-```bash
-# Validate environment
-bash scripts/checks/validate-env.sh
-
-# Setup planning session
-bash scripts/checks/setup.sh --file <spec.md>
-
-# Generate sections
-bash scripts/checks/generate-sections.sh --planning-dir <dir>
-
-# External review
-bash scripts/llm_clients/review.sh --plan <plan.md> --provider <gemini|openai>
-
-# Main entry point
-./scripts/deep-plan.sh <spec.md> [options]
-```
+See [`examples/password-reset/`](examples/password-reset/) for a sample spec and section index.
 
 ## Options
 
-```bash
-deep-plan.sh <spec.md> [--auto] [--research|--no-research] [--review-mode <mode>]
+```text
+deep-plan.sh <spec.md> [--auto] [--research|--no-research] [--review-mode MODE]
 
-Options:
-  --auto              Non-interactive mode
+  --auto              Non-interactive: run the agent's headless command
   --research          Enable research phase
   --no-research       Skip research phase
-  --review-mode       external_llm|subagent|skip (default: external_llm)
-  --help              Show help
+  --review-mode       external_llm | subagent | skip   (default: external_llm)
 ```
 
-## Architecture
+| Variable | Purpose |
+|---|---|
+| `DEEP_PLAN_AGENT` | Force the agent: `claude`, `codex`, `kimi` or `unknown` |
+| `GEMINI_API_KEY` / `OPENAI_API_KEY` | Enable external review |
+| `DEEP_PLAN_GEMINI_MODEL` | Gemini review model (default `gemini-4-carbon`) |
+| `DEEP_PLAN_OPENAI_MODEL` | OpenAI review model (default `gpt-6.2-sol`) |
+| `DEEP_PLAN_MAX_OUTPUT_TOKENS` | Review length limit (default `16384`) |
+| `DEEP_PLAN_HTTP_TIMEOUT` | Review request timeout in seconds (default `300`) |
+| `DEEP_PLAN_TEST_KEYS=1` | Check API keys against the provider on startup |
 
-This universal implementation converts the original Python/uv-based Claude Code plugin to pure shell scripts that work with any AI coding agent.
+**Agent detection** order: `DEEP_PLAN_AGENT`; then the agent you are running inside
+(`CLAUDECODE` for Claude Code, `CODEX_SANDBOX`/`CODEX_SESSION` for Codex); then the
+first installed CLI among `codex`, `kimi`, `claude`. With none, the prompt is printed
+for you to paste.
 
-### Key Adaptations
+## Using it with each agent
 
-| Original (Claude) | Universal |
-|-------------------|-----------|
-| Python scripts | Shell scripts |
-| uv run | Direct bash execution |
-| Task() subagents | Parallel shell jobs or agent-native subagents |
-| SKILL.md | AGENTS.md |
-| JSON task files | JSON config files |
+- **Claude Code**: run the script from Claude Code's shell, or paste the printed prompt.
+- **Codex CLI**: copy [`AGENTS.md`](AGENTS.md) into your project root; Codex reads it
+  automatically. Then run the script, or ask Codex to "run the deep-plan workflow on
+  planning/my-feature.md".
+- **Kimi Code**: run the script; with `--auto` it calls `kimi -p`.
 
-### File Structure
+## Scripts
 
+| Script | Does |
+|---|---|
+| `scripts/deep-plan.sh` | Entry point: validate, set up session, hand off to the agent |
+| `scripts/checks/validate-env.sh` | Check tools and API keys; JSON report |
+| `scripts/checks/setup.sh` | Create or resume a session (`--force` to restart); JSON result |
+| `scripts/checks/generate-sections.sh` | Write one prompt per section listed in `sections/index.md` |
+| `scripts/llm_clients/review.sh` | Send the plan to Gemini or OpenAI for review |
+
+### Security notes
+
+- API keys are sent only in request headers (`x-goog-api-key`, `Authorization: Bearer`)
+  via a curl config read from stdin. They never appear in URLs, on the command line or in
+  the process list. Keys with unexpected characters are rejected.
+- Section names from the manifest must match `section-NN-[A-Za-z0-9._-]+.md`, so a
+  manifest cannot write files outside the planning directory.
+- The plan file is sent to the external review provider you choose. Use
+  `--review-mode skip` for plans that must not leave your machine.
+
+## Development
+
+```bash
+# tests use stubs for curl and the agent CLIs: no network, no API keys
+git clone --depth 1 --branch v1.11.1 https://github.com/bats-core/bats-core.git /tmp/bats
+/tmp/bats/bin/bats tests
+shellcheck scripts/*.sh scripts/*/*.sh tests/*.bash tests/stubs/*
 ```
-deep-plan-universal/
-├── AGENTS.md              # Agent instructions (Codex)
-├── scripts/
-│   ├── deep-plan.sh      # Main entry point
-│   ├── checks/
-│   │   ├── validate-env.sh
-│   │   ├── setup.sh
-│   │   └── generate-sections.sh
-│   └── llm_clients/
-│       └── review.sh
-├── references/            # Protocol documentation
-│   ├── research-protocol.md
-│   ├── interview-protocol.md
-│   ├── plan-writing.md
-│   ├── external-review.md
-│   ├── tdd-approach.md
-│   ├── section-index.md
-│   └── section-splitting.md
-└── README.md
-```
 
-## Troubleshooting
+CI runs shellcheck and the bats suite on Ubuntu and macOS. See [CHANGELOG.md](CHANGELOG.md).
 
-### "jq not installed"
-Install jq: `apt install jq` (Ubuntu/Debian) or `brew install jq` (macOS)
+## Relationship to the original deep-plan
 
-### "No API keys configured"
-External review is optional. Set `GEMINI_API_KEY` or `OPENAI_API_KEY` to enable, or use `--review-mode skip`.
-
-### "Agent detection failed"
-The universal script will output the workflow prompt. Copy and paste it into your AI agent manually.
-
-## Comparison: Original vs Universal
-
-| Feature | Original (Claude) | Universal |
-|---------|-------------------|-----------|
-| Claude Code | ✅ Native plugin | ✅ Works via scripts |
-| Codex CLI | ❌ | ✅ AGENTS.md + exec |
-| Kimi Code | ❌ | ✅ Shell scripts |
-| Plugin marketplace | ✅ | ❌ (not needed) |
-| Subagents | ✅ Task() | ✅ Parallel shell |
-| External LLM review | ✅ | ✅ curl-based |
-| Resume support | ✅ | ✅ |
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Test with at least 2 of: Claude, Codex, Kimi
-4. Submit PR
-
-## License
-
-MIT - Same as original deep-plan
+| Original plugin | This port |
+|---|---|
+| Python scripts run with `uv` | Bash scripts (bash 3.2+, `jq`, `curl`) |
+| Claude Code only, as a plugin | Claude Code, Codex CLI, Kimi Code, or paste-in |
+| `SKILL.md` | `AGENTS.md` |
+| `Task()` subagents | The agent's own subagents, or one section at a time |
 
 ## Credits
 
-- Original deep-plan by Pierce Lamb: https://github.com/piercelamb/deep-plan
-- Universal adaptation for multi-agent support
+- Original [deep-plan](https://github.com/piercelamb/deep-plan) by Pierce Lamb (MIT).
+- Multi-agent shell port by Yoann Lutchmeenaraidoo.
+
+## License
+
+[MIT](LICENSE). Copyright (c) 2025 Pierce Lamb, Copyright (c) 2026 Yoann Lutchmeenaraidoo.

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Fake agent CLI (installed as codex, kimi or claude): records how it was called.
+{
+    printf 'agent=%s\n' "$(basename "$0")"
+    printf 'arg=%s\n' "$@"
+} >"${STUB_LOG_DIR:?}/agent.log"

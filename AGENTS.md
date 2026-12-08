@@ -147,5 +147,5 @@ To force restart: Delete all generated files except the initial spec.
 
 - `GEMINI_API_KEY` - For Gemini external review
 - `OPENAI_API_KEY` - For OpenAI external review
-- `DEEP_PLAN_DEBUG` - Set to "1" for verbose output
 - `DEEP_PLAN_TEST_KEYS` - Set to "1" to validate API keys on startup
+- `DEEP_PLAN_GEMINI_MODEL` / `DEEP_PLAN_OPENAI_MODEL` - Override the review models

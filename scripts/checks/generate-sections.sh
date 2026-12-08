@@ -1,20 +1,35 @@
 #!/usr/bin/env bash
-# Generate section files from index.md
-# Usage: generate-sections.sh --planning-dir <dir> [--parallel] [--swarm-size <n>]
+# Write one prompt file per section listed in sections/index.md.
+# Prints a JSON result on stdout. Exits 1 on error.
+#
+# Usage: generate-sections.sh --planning-dir <dir> [--parallel] [--swarm-size <1-20>]
+#
+# index.md must contain a manifest line such as:
+#   <!-- SECTION_MANIFEST: ["section-01-setup.md", "section-02-core.md"] -->
+# Only names matching section-NN-<letters, digits, . _ ->.md are accepted, so a
+# manifest cannot make this script write outside sections/.prompts/.
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PLUGIN_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"
+fail() {
+    if command -v jq >/dev/null 2>&1; then
+        jq -n --arg error "$1" '{success: false, error: $error}'
+    else
+        echo '{"success": false, "error": "jq not installed"}'
+    fi
+    exit 1
+}
 
-# Parse arguments
+command -v jq >/dev/null 2>&1 || fail "jq not installed"
+
 PLANNING_DIR=""
 PARALLEL="false"
 SWARM_SIZE=3
 
-while [[ $# -gt 0 ]]; do
-    case $1 in
+while [ "$#" -gt 0 ]; do
+    case "$1" in
         --planning-dir)
+            [ "$#" -ge 2 ] || fail "--planning-dir needs a value"
             PLANNING_DIR="$2"
             shift 2
             ;;
@@ -23,55 +38,59 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --swarm-size)
+            [ "$#" -ge 2 ] || fail "--swarm-size needs a value"
             SWARM_SIZE="$2"
             shift 2
             ;;
         *)
-            echo "Unknown option: $1"
-            exit 1
+            fail "Unknown option: $1"
             ;;
     esac
 done
 
-if [ -z "$PLANNING_DIR" ]; then
-    echo '{"success": false, "error": "No planning directory provided"}'
-    exit 1
+if [[ ! "$SWARM_SIZE" =~ ^[0-9]+$ ]] || [ "$SWARM_SIZE" -lt 1 ] || [ "$SWARM_SIZE" -gt 20 ]; then
+    fail "--swarm-size must be an integer between 1 and 20"
 fi
+[ -n "$PLANNING_DIR" ] || fail "No planning directory provided"
+[ -d "$PLANNING_DIR" ] || fail "Planning directory not found: $PLANNING_DIR"
+PLANNING_DIR="$(cd "$PLANNING_DIR" && pwd -P)"
 
 INDEX_FILE="$PLANNING_DIR/sections/index.md"
+[ -f "$INDEX_FILE" ] || fail "sections/index.md not found"
 
-if [ ! -f "$INDEX_FILE" ]; then
-    echo '{"success": false, "error": "sections/index.md not found"}'
-    exit 1
+MANIFEST_LINE="$(grep -m1 -E '^<!-- SECTION_MANIFEST:' "$INDEX_FILE" || true)"
+[ -n "$MANIFEST_LINE" ] || fail "No SECTION_MANIFEST found in index.md"
+
+MANIFEST_JSON="${MANIFEST_LINE#*SECTION_MANIFEST:}"
+MANIFEST_JSON="${MANIFEST_JSON%%-->*}"
+NAMES="$(printf '%s' "$MANIFEST_JSON" | jq -r 'if type == "array" then .[] | tostring else error("not an array") end' 2>/dev/null)" \
+    || fail "SECTION_MANIFEST must be a JSON array of file names"
+
+SECTIONS=()
+INVALID=()
+while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if [[ ! "$name" =~ ^section-[0-9][0-9]-[A-Za-z0-9._-]+\.md$ ]]; then
+        INVALID+=("$name")
+        continue
+    fi
+    duplicate="false"
+    for seen in ${SECTIONS[@]+"${SECTIONS[@]}"}; do
+        [ "$seen" = "$name" ] && duplicate="true"
+    done
+    [ "$duplicate" = "true" ] || SECTIONS+=("$name")
+done <<<"$NAMES"
+
+if [ "${#INVALID[@]}" -gt 0 ]; then
+    fail "Invalid section name(s): $(printf '%s ' "${INVALID[@]}")(expected section-NN-name.md)"
 fi
+[ "${#SECTIONS[@]}" -gt 0 ] || fail "No sections found in manifest"
 
-# Parse SECTION_MANIFEST from index.md
-# Format: <!-- SECTION_MANIFEST: ["section-01-*.md", "section-02-*.md", ...] -->
-MANIFEST_LINE=$(grep -E '^<!-- SECTION_MANIFEST:' "$INDEX_FILE" || true)
+PROMPTS_DIR="$PLANNING_DIR/sections/.prompts"
+mkdir -p "$PROMPTS_DIR"
 
-if [ -z "$MANIFEST_LINE" ]; then
-    echo '{"success": false, "error": "No SECTION_MANIFEST found in index.md"}'
-    exit 1
-fi
-
-# Extract section filenames
-SECTIONS=$(echo "$MANIFEST_LINE" | grep -oE 'section-[0-9]+-[^"]+\.md' || true)
-
-if [ -z "$SECTIONS" ]; then
-    echo '{"success": false, "error": "No sections found in manifest"}'
-    exit 1
-fi
-
-# Count sections
-SECTION_COUNT=$(echo "$SECTIONS" | wc -l)
-
-# Generate prompt files for each section
-mkdir -p "$PLANNING_DIR/sections/.prompts"
-
-for section in $SECTIONS; do
-    SECTION_NUM=$(echo "$section" | grep -oE '[0-9]+' | head -1)
-    
-    cat > "$PLANNING_DIR/sections/.prompts/$section.prompt" << EOF
+for section in "${SECTIONS[@]}"; do
+    cat >"$PROMPTS_DIR/$section.prompt" <<EOF
 # Section Writer Prompt: $section
 
 You are writing an implementation section for a larger project.
@@ -98,14 +117,9 @@ Do not include markdown code blocks around the output - write raw markdown.
 EOF
 done
 
-# Output result
-cat << EOF
-{
-    "success": true,
-    "section_count": $SECTION_COUNT,
-    "sections": $(echo "$SECTIONS" | jq -R . | jq -s .),
-    "prompts_dir": "$PLANNING_DIR/sections/.prompts",
-    "parallel": $PARALLEL,
-    "swarm_size": $SWARM_SIZE
-}
-EOF
+printf '%s\n' "${SECTIONS[@]}" | jq -R . | jq -s \
+    --arg prompts_dir "$PROMPTS_DIR" \
+    --argjson parallel "$PARALLEL" \
+    --argjson swarm_size "$SWARM_SIZE" \
+    '{success: true, section_count: length, sections: ., prompts_dir: $prompts_dir,
+      parallel: $parallel, swarm_size: $swarm_size}'

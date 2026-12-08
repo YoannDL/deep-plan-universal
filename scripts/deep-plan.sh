@@ -1,39 +1,45 @@
 #!/usr/bin/env bash
-# Main entry point for deep-plan (universal)
-# Works with: Codex CLI, Kimi Code, or standalone
+# Main entry point for deep-plan (universal).
+# Works with: Claude Code, Codex CLI, Kimi Code, or any agent you paste a prompt into.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_ROOT="$(dirname "$SCRIPT_DIR")"
 
-# Detect which agent we're running under
-AGENT="unknown"
-if [ -n "${CLAUDE_CODE:-}" ] || [ -n "${CLAUDE_CODE_DEBUG:-}" ]; then
-    AGENT="claude"
-elif [ -n "${CODEX_SESSION:-}" ] || command -v codex &>/dev/null && [ -f "$HOME/.codex/config.toml" 2>/dev/null ]; then
-    AGENT="codex"
-elif command -v kimi &>/dev/null; then
-    AGENT="kimi"
-fi
-
-# Parse arguments
-SPEC_FILE=""
-INTERACTIVE="true"
-RESEARCH="ask"
-REVIEW_MODE="external_llm"
+# detect_agent -> claude | codex | kimi | unknown
+# 1. DEEP_PLAN_AGENT, if set, always wins.
+# 2. Otherwise, the agent whose shell we are running inside (env markers).
+# 3. Otherwise, the first installed CLI, in the order codex, kimi, claude.
+detect_agent() {
+    if [ -n "${DEEP_PLAN_AGENT:-}" ]; then
+        echo "$DEEP_PLAN_AGENT"
+    elif [ -n "${CLAUDECODE:-}" ]; then
+        echo "claude"
+    elif [ -n "${CODEX_SANDBOX:-}" ] || [ -n "${CODEX_SESSION:-}" ]; then
+        echo "codex"
+    elif command -v codex >/dev/null 2>&1; then
+        echo "codex"
+    elif command -v kimi >/dev/null 2>&1; then
+        echo "kimi"
+    elif command -v claude >/dev/null 2>&1; then
+        echo "claude"
+    else
+        echo "unknown"
+    fi
+}
 
 show_help() {
-    cat << 'EOF'
+    cat <<'EOF'
 Deep-Plan Universal - Implementation planning for AI coding agents
 
 Usage: deep-plan <spec-file.md> [options]
 
 Options:
-    --auto              Non-interactive mode (auto-approve)
+    --auto              Non-interactive mode: run the agent's headless command
     --research          Enable research phase
     --no-research       Skip research phase
-    --review-mode       external_llm|subagent|skip (default: external_llm)
+    --review-mode MODE  external_llm|subagent|skip (default: external_llm)
     --help              Show this help
 
 Examples:
@@ -42,16 +48,23 @@ Examples:
     deep-plan planning/feature.md --review-mode skip
 
 Environment:
-    GEMINI_API_KEY      For Gemini external review
-    OPENAI_API_KEY      For OpenAI external review
-    DEEP_PLAN_DEBUG     Set to 1 for verbose output
+    DEEP_PLAN_AGENT         Force the agent: claude, codex, kimi or unknown
+    GEMINI_API_KEY          For Gemini external review
+    OPENAI_API_KEY          For OpenAI external review
+    DEEP_PLAN_GEMINI_MODEL  Gemini model for review (default: gemini-4-carbon)
+    DEEP_PLAN_OPENAI_MODEL  OpenAI model for review (default: gpt-6.2-sol)
+    DEEP_PLAN_TEST_KEYS     Set to 1 to check API keys on startup
 EOF
 }
 
-# Parse args
-while [[ $# -gt 0 ]]; do
-    case $1 in
-        --help|-h)
+SPEC_FILE=""
+INTERACTIVE="true"
+RESEARCH="ask"
+REVIEW_MODE="external_llm"
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --help | -h)
             show_help
             exit 0
             ;;
@@ -68,33 +81,49 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --review-mode)
+            if [ "$#" -lt 2 ]; then
+                echo "Error: --review-mode needs a value" >&2
+                exit 1
+            fi
             REVIEW_MODE="$2"
             shift 2
             ;;
         -*)
-            echo "Unknown option: $1"
-            show_help
+            echo "Unknown option: $1" >&2
+            show_help >&2
             exit 1
             ;;
         *)
-            if [ -z "$SPEC_FILE" ]; then
-                SPEC_FILE="$1"
+            if [ -n "$SPEC_FILE" ]; then
+                echo "Error: only one spec file is supported (got '$SPEC_FILE' and '$1')" >&2
+                exit 1
             fi
+            SPEC_FILE="$1"
             shift
             ;;
     esac
 done
 
+case "$REVIEW_MODE" in
+    external_llm | subagent | skip) ;;
+    *)
+        echo "Error: invalid --review-mode '$REVIEW_MODE' (expected external_llm, subagent or skip)" >&2
+        exit 1
+        ;;
+esac
+
 if [ -z "$SPEC_FILE" ]; then
-    echo "Error: No spec file provided"
-    show_help
+    echo "Error: No spec file provided" >&2
+    show_help >&2
     exit 1
 fi
 
-# Convert to absolute path
-if [[ ! "$SPEC_FILE" = /* ]]; then
-    SPEC_FILE="$(pwd)/$SPEC_FILE"
+if ! command -v jq >/dev/null 2>&1; then
+    echo "Error: jq is required. Install it: https://jqlang.org/download/" >&2
+    exit 1
 fi
+
+AGENT="$(detect_agent)"
 
 echo "═══════════════════════════════════════════════════════════════"
 echo "  Deep-Plan Universal"
@@ -102,38 +131,39 @@ echo "  Detected Agent: $AGENT"
 echo "═══════════════════════════════════════════════════════════════"
 echo ""
 
-# Step 1: Validate environment
+# Step 1: validate the environment. validate-env.sh exits 1 when invalid, so
+# capture its status instead of letting `set -e` stop us before we report why.
 echo "🔍 Validating environment..."
-VALIDATION=$(bash "$PLUGIN_ROOT/scripts/checks/validate-env.sh" 2>&1)
-VALID=$(echo "$VALIDATION" | jq -r '.valid')
+validation_status=0
+VALIDATION="$(bash "$PLUGIN_ROOT/scripts/checks/validate-env.sh")" || validation_status=$?
 
-if [ "$VALID" != "true" ]; then
+if [ "$validation_status" -ne 0 ] || [ "$(jq -r '.valid' <<<"$VALIDATION" 2>/dev/null)" != "true" ]; then
     echo "❌ Environment validation failed:"
-    echo "$VALIDATION" | jq -r '.errors[]' 2>/dev/null || echo "$VALIDATION"
+    jq -r '.errors[]' <<<"$VALIDATION" 2>/dev/null | sed 's/^/   - /' || echo "$VALIDATION"
     exit 1
 fi
 
-GEMINI_AUTH=$(echo "$VALIDATION" | jq -r '.gemini_auth')
-OPENAI_AUTH=$(echo "$VALIDATION" | jq -r '.openai_auth')
-
+jq -r '.warnings[]' <<<"$VALIDATION" | sed 's/^/   ⚠ /'
 echo "✅ Environment validated"
-echo "   Gemini: $GEMINI_AUTH"
-echo "   OpenAI: $OPENAI_AUTH"
+echo "   Gemini: $(jq -r '.gemini_auth // "not configured"' <<<"$VALIDATION")"
+echo "   OpenAI: $(jq -r 'if .openai_auth then "api_key" else "not configured" end' <<<"$VALIDATION")"
 echo ""
 
-# Step 2: Setup planning session
+# Step 2: create or resume the planning session.
 echo "📋 Setting up planning session..."
-SETUP=$(bash "$PLUGIN_ROOT/scripts/checks/setup.sh" --file "$SPEC_FILE" --review-mode "$REVIEW_MODE")
+setup_status=0
+SETUP="$(bash "$PLUGIN_ROOT/scripts/checks/setup.sh" --file "$SPEC_FILE" --review-mode "$REVIEW_MODE")" \
+    || setup_status=$?
 
-if [ "$(echo "$SETUP" | jq -r '.success')" != "true" ]; then
-    echo "❌ Setup failed:"
-    echo "$SETUP" | jq -r '.error'
+if [ "$setup_status" -ne 0 ] || [ "$(jq -r '.success' <<<"$SETUP" 2>/dev/null)" != "true" ]; then
+    echo "❌ Setup failed: $(jq -r '.error // "unknown error"' <<<"$SETUP" 2>/dev/null || echo "$SETUP")"
     exit 1
 fi
 
-MODE=$(echo "$SETUP" | jq -r '.mode')
-PLANNING_DIR=$(echo "$SETUP" | jq -r '.planning_dir')
-RESUME_FROM=$(echo "$SETUP" | jq -r '.resume_from_step')
+MODE="$(jq -r '.mode' <<<"$SETUP")"
+PLANNING_DIR="$(jq -r '.planning_dir' <<<"$SETUP")"
+SPEC_FILE="$(jq -r '.initial_file' <<<"$SETUP")"
+RESUME_FROM="$(jq -r '.resume_from_step' <<<"$SETUP")"
 
 echo "   Mode: $MODE"
 echo "   Planning directory: $PLANNING_DIR"
@@ -142,11 +172,10 @@ if [ "$MODE" = "resume" ]; then
 fi
 echo ""
 
-# Step 3: Generate agent-specific prompt
+# Step 3: build the workflow prompt.
 echo "🚀 Preparing workflow..."
-
-# Create the workflow prompt based on agent
-WORKFLOW_PROMPT=$(cat << EOF
+WORKFLOW_PROMPT="$(
+    cat <<EOF
 You are executing the deep-plan implementation planning workflow.
 
 DETECTED AGENT: $AGENT
@@ -160,7 +189,7 @@ WORKFLOW PHASES:
 
 Phase 1: Research (if enabled)
 - Ask user about codebase research needs
-- Ask user about web research needs  
+- Ask user about web research needs
 - Write findings to claude-research.md
 
 Phase 2: Interview
@@ -178,7 +207,7 @@ Phase 4: Plan Generation
 - MUST be prose only, ZERO code implementations
 
 Phase 5: External Review (if keys available)
-- Run external LLM review using scripts/llm_clients/review.sh
+- Run external LLM review using $PLUGIN_ROOT/scripts/llm_clients/review.sh
 - Integrate feedback into claude-integration-notes.md
 
 Phase 6: TDD Plan
@@ -191,53 +220,44 @@ Phase 7: Section Splitting
 
 Start by reading the spec file and asking about research preferences.
 EOF
-)
+)"
 
-# Step 4: Execute with appropriate agent
+print_prompt() {
+    echo "═══════════════════════════════════════════════════════════════"
+    echo "  $1"
+    echo "═══════════════════════════════════════════════════════════════"
+    echo ""
+    echo "$WORKFLOW_PROMPT"
+}
+
+# Step 4: hand the prompt to the agent.
 case "$AGENT" in
     claude)
-        # For Claude Code, output instructions for the user to paste
-        echo "═══════════════════════════════════════════════════════════════"
-        echo "  Copy and paste the following to Claude Code:"
-        echo "═══════════════════════════════════════════════════════════════"
-        echo ""
-        echo "/deep-plan @${SPEC_FILE#$PLANNING_DIR/}"
-        echo ""
-        echo "Or if the plugin isn't installed, paste this prompt:"
-        echo ""
-        echo "$WORKFLOW_PROMPT"
+        if [ "$INTERACTIVE" = "true" ]; then
+            print_prompt "Paste this prompt into Claude Code:"
+        else
+            echo "Running non-interactively with: claude -p"
+            claude -p "$WORKFLOW_PROMPT"
+        fi
         ;;
-        
     codex)
         if [ "$INTERACTIVE" = "true" ]; then
-            echo "Starting interactive Codex session..."
-            echo "Paste the following prompt:"
-            echo ""
-            echo "$WORKFLOW_PROMPT"
+            print_prompt "Start 'codex' and paste this prompt:"
         else
-            echo "Running in non-interactive mode with codex exec..."
+            echo "Running non-interactively with: codex exec"
             codex exec "$WORKFLOW_PROMPT"
         fi
         ;;
-        
     kimi)
         if [ "$INTERACTIVE" = "true" ]; then
-            echo "Starting Kimi Code session..."
-            kimi "$WORKFLOW_PROMPT"
+            print_prompt "Start 'kimi' and paste this prompt:"
         else
-            echo "Running in non-interactive mode..."
-            kimi exec "$WORKFLOW_PROMPT"
+            echo "Running non-interactively with: kimi -p"
+            kimi -p "$WORKFLOW_PROMPT"
         fi
         ;;
-        
     *)
-        echo "═══════════════════════════════════════════════════════════════"
-        echo "  Agent detection failed or unsupported agent"
-        echo "═══════════════════════════════════════════════════════════════"
-        echo ""
-        echo "Copy and paste this workflow prompt to your AI agent:"
-        echo ""
-        echo "$WORKFLOW_PROMPT"
+        print_prompt "No supported agent detected. Paste this prompt into your AI agent:"
         ;;
 esac
 
